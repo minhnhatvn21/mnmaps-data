@@ -1,0 +1,39 @@
+name: Cập nhật dữ liệu cảnh báo
+
+on:
+  schedule:
+    - cron: "0 20 * * 0"   # 03:00 sáng thứ Hai giờ Việt Nam
+  workflow_dispatch:        # bấm chạy tay trong tab Actions
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tải dữ liệu mới từ OpenStreetMap
+        run: python scripts/update_data.py
+
+      - name: Lưu thay đổi
+        run: |
+          if git diff --quiet; then
+            echo "Không có thay đổi."
+            exit 0
+          fi
+          git config user.name "mnmaps-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data manifest.json
+          git commit -m "Cập nhật dữ liệu $(date -u +%Y-%m-%d)"
+          git push
