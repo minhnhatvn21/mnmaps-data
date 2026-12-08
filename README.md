@@ -3,7 +3,8 @@
 App MNmaps đọc `manifest.json` ở đây để tự tải bản dữ liệu mới:
 
 - `data/osm_road_hazards.json`: camera tốc độ, giao cắt đường sắt, trạm thu phí.
-- `data/osm_road_rules.json`: đoạn đường có biển giới hạn tốc độ và cấm vượt.
+- `data/osm_road_hazards.json` (khoá `h2`): cửa hầm và trạm dừng nghỉ.
+- `data/osm_road_rules.json`: đoạn đường có biển giới hạn tốc độ và cấm vượt; khoá `x` có tốc độ tối thiểu, theo làn, theo loại xe, theo giờ; khoá `r` là các ô khu dân cư (ước lượng từ landuse=residential).
 
 Tác vụ GitHub Actions `update-data.yml` chạy mỗi sáng thứ Hai (03:00 giờ Việt Nam),
 tải lại dữ liệu từ OpenStreetMap, và chỉ tăng `version` khi dữ liệu thực sự thay đổi.

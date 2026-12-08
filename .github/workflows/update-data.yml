@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: "0 20 * * 0"   # 03:00 sáng thứ Hai giờ Việt Nam
   workflow_dispatch:        # bấm chạy tay trong tab Actions
+  push:                     # chạy ngay khi script/tác vụ thay đổi
+    branches: [main]
+    paths: ["scripts/**", ".github/workflows/**"]
 
 permissions:
   contents: write
