@@ -1,16 +1,16 @@
 {
-  "version": 1,
+  "version": 2,
   "date": "2026-12-08",
   "files": {
     "osm_road_hazards.json": {
       "url": "https://raw.githubusercontent.com/minhnhatvn21/mnmaps-data/main/data/osm_road_hazards.json",
-      "sha256": "d11492328fa311355259512f250e9f7ba28f5d94bcf5114fc71213773e5850f4",
-      "size": 393642
+      "sha256": "79d30bd2aca7342323ce2a09c737271a6eaace87c0e1857010302787cf6e76a6",
+      "size": 543983
     },
     "osm_road_rules.json": {
       "url": "https://raw.githubusercontent.com/minhnhatvn21/mnmaps-data/main/data/osm_road_rules.json",
-      "sha256": "cbce0a05edeb677c1b64d6f484024152aa4f1f775c974ae32b76e623c6ddb649",
-      "size": 2358470
+      "sha256": "ef36b903806be4534924ca8a1597f068c04f307c011e45c59156256c9bff6015",
+      "size": 2622193
     }
   }
 }
