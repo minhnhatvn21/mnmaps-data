@@ -9,6 +9,7 @@ Dữ liệu © OpenStreetMap contributors, giấy phép ODbL.
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -29,6 +30,7 @@ SERVERS = [
     "https://overpass-api.de/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
 ]
 UA = "MNmaps-data-updater/1.0 (+https://github.com/minhnhatvn21/mnmaps-data)"
 TODAY = datetime.date.today().isoformat()
@@ -115,68 +117,267 @@ def simplify(pts, tol=3e-5):
     return [p for p, k in zip(pts, keep) if k]
 
 
+# ------------------------------------------------------------------ Bộ đệm (chạy lại không phải tải lại)
+CACHE = os.environ.get("MNMAPS_CACHE")
+
+
+def cached(key, fn):
+    """Lưu kết quả Overpass theo khoá khi đặt MNMAPS_CACHE (tiện khi máy chủ chập chờn)."""
+    if not CACHE:
+        return fn()
+    os.makedirs(CACHE, exist_ok=True)
+    path = os.path.join(CACHE, key + ".json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    data = fn()
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    return data
+
+
+def bands(step):
+    s = 8.0
+    while s < 23.5:
+        yield round(s, 2), round(min(s + step, 23.5), 2)
+        s += step
+
+
+def fetch_split(query, s, n, w=102.0, e=110.0, depth=0):
+    """Tải một dải; nếu máy chủ quá tải thì chia đôi theo kinh độ."""
+    key = f"{query[1]}_{s}_{n}_{w}_{e}"
+    try:
+        return cached(key, lambda: overpass(query[0].format(s=s, w=w, n=n, e=e))).get("elements", [])
+    except Exception:
+        if depth >= 3:
+            raise
+        mid = round((w + e) / 2, 3)
+        print(f"  chia nhỏ {s}-{n} / {w}-{e}", flush=True)
+        return (fetch_split(query, s, n, w, mid, depth + 1)
+                + fetch_split(query, s, n, mid, e, depth + 1))
+
+
+def dist_m(a_lat, a_lng, b_lat, b_lng):
+    kx = 111320 * math.cos(math.radians((a_lat + b_lat) / 2))
+    return math.hypot((a_lng - b_lng) * kx, (a_lat - b_lat) * 110540)
+
+
 # ------------------------------------------------------------------ Điểm cảnh báo
+NODE_Q = ("""[out:json][timeout:300];
+(
+  node["highway"="speed_camera"]({s},{w},{n},{e});
+  node["railway"="level_crossing"]({s},{w},{n},{e});
+  node["barrier"="toll_booth"]({s},{w},{n},{e});
+);
+out body;""", "nodes")
+
+TUNNEL_Q = ("""[out:json][timeout:300];
+way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|unclassified|residential)$"]["tunnel"="yes"]({s},{w},{n},{e});
+out tags geom;""", "tunnels")
+
+REST_Q = ("""[out:json][timeout:300];
+nwr["highway"~"^(rest_area|services)$"]({s},{w},{n},{e});
+out tags center;""", "rest")
+
+
+def build_tunnels():
+    """Cửa hầm: điểm đầu của đoạn hầm theo chiều xe chạy (đường 2 chiều lấy cả 2 đầu).
+    Bỏ các điểm nối giữa hai đoạn hầm liền nhau (không phải cửa hầm thật)."""
+    ways = {}
+    for s, n in bands(4):
+        for el in fetch_split(TUNNEL_Q, s, n):
+            if el.get("type") == "way" and len(el.get("geometry") or []) >= 2:
+                ways[el["id"]] = el
+    ends = []  # (lat, lng, way_id)
+    for el in ways.values():
+        g = el["geometry"]
+        ends.append((g[0]["lat"], g[0]["lon"], el["id"]))
+        ends.append((g[-1]["lat"], g[-1]["lon"], el["id"]))
+    grid = {}
+    for p in ends:
+        grid.setdefault((round(p[0] * 500), round(p[1] * 500)), []).append(p)
+
+    def is_joint(lat, lng, wid):
+        k = (round(lat * 500), round(lng * 500))
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                for q in grid.get((k[0] + dy, k[1] + dx), []):
+                    if q[2] != wid and dist_m(lat, lng, q[0], q[1]) < 15:
+                        return True
+        return False
+
+    rows = []
+    for el in ways.values():
+        g, t = el["geometry"], el.get("tags", {})
+        length = sum(dist_m(g[i]["lat"], g[i]["lon"], g[i + 1]["lat"], g[i + 1]["lon"])
+                     for i in range(len(g) - 1))
+        if length < 50 or not in_vn(g[0]["lat"], g[0]["lon"]):
+            continue
+        oneway = t.get("oneway") in ("yes", "1", "-1") or t.get("highway", "").startswith("motorway")
+        name = t.get("tunnel:name") or t.get("name")
+        cand = []
+        if t.get("oneway") == "-1":
+            cand.append(("a", g[-1]))
+        else:
+            cand.append(("a", g[0]))
+            if not oneway:
+                cand.append(("b", g[-1]))
+        for suffix, p in cand:
+            if is_joint(p["lat"], p["lon"], el["id"]):
+                continue
+            rows.append([f"osm_t{el['id']}#{suffix}", 3, round(p["lat"], 6), round(p["lon"], 6),
+                         round(length), name])
+    return rows
+
+
+def build_rest():
+    seen, rows = set(), []
+    for s, n in bands(8):
+        for el in fetch_split(REST_Q, s, n):
+            c = el.get("center") or ({"lat": el.get("lat"), "lon": el.get("lon")} if "lat" in el else None)
+            key = (el["type"], el["id"])
+            if not c or key in seen or not in_vn(c["lat"], c["lon"]):
+                continue
+            seen.add(key)
+            t = el.get("tags", {})
+            rows.append([f"osm_r{el['type'][0]}{el['id']}", 4, round(c["lat"], 6), round(c["lon"], 6),
+                         None, t.get("name")])
+    return rows
+
+
 def build_hazards():
     print("Tải điểm cảnh báo (camera, đường sắt, trạm thu phí)...", flush=True)
-    q = """[out:json][timeout:300];
-area["ISO3166-1"="VN"][admin_level=2]->.vn;
-(
-  node["highway"="speed_camera"](area.vn);
-  node["railway"="level_crossing"](area.vn);
-  node["barrier"="toll_booth"](area.vn);
-);
-out body;"""
-    data = overpass(q)
-    rows = []
-    for el in data.get("elements", []):
-        t = el.get("tags", {})
-        if t.get("highway") == "speed_camera":
-            typ = 0
-        elif t.get("railway") == "level_crossing":
-            typ = 1
-        elif t.get("barrier") == "toll_booth":
-            typ = 2
-        else:
-            continue
-        ms = parse_speed(t.get("maxspeed")) or None
-        rows.append([f"osm_{el['id']}", typ, round(el["lat"], 6), round(el["lon"], 6),
-                     ms, t.get("name")])
+    rows, seen = [], set()
+    for s, n in bands(4):
+        for el in fetch_split(NODE_Q, s, n):
+            if el["id"] in seen or not in_vn(el["lat"], el["lon"]):
+                continue
+            t = el.get("tags", {})
+            if t.get("highway") == "speed_camera":
+                typ = 0
+            elif t.get("railway") == "level_crossing":
+                typ = 1
+            elif t.get("barrier") == "toll_booth":
+                typ = 2
+            else:
+                continue
+            seen.add(el["id"])
+            ms = parse_speed(t.get("maxspeed")) or None
+            rows.append([f"osm_{el['id']}", typ, round(el["lat"], 6), round(el["lon"], 6),
+                         ms, t.get("name")])
     rows.sort(key=lambda r: int(r[0][4:]))
     print(f"  {len(rows)} điểm", flush=True)
+    print("Tải hầm và trạm dừng nghỉ...", flush=True)
+    extra = build_tunnels() + build_rest()
+    print(f"  {sum(1 for r in extra if r[1] == 3)} cửa hầm, "
+          f"{sum(1 for r in extra if r[1] == 4)} trạm dừng nghỉ", flush=True)
     return {
         "source": "OpenStreetMap contributors (ODbL)",
         "fetched": TODAY,
         "fields": "id,type(0=camera,1=rail,2=toll),lat,lng,maxspeed,name",
         "h": rows,
+        # Loại mới để riêng: bản app cũ chỉ đọc "h" nên không bị lỗi.
+        "fields2": "id,type(3=cua_ham,4=tram_dung_nghi),lat,lng,chieu_dai_ham_m,name",
+        "h2": extra,
     }
 
 
 # ------------------------------------------------------------------ Đoạn đường
-WAY_Q = """[out:json][timeout:300];
+WAY_Q = ("""[out:json][timeout:300];
 (
   way["highway"]["maxspeed"]({s},{w},{n},{e});
   way["highway"]["overtaking"="no"]({s},{w},{n},{e});
 );
-out geom;"""
+out geom;""", "ways")
+
+RES_Q = ("""[out:json][timeout:300];
+(
+  way["landuse"="residential"]({s},{w},{n},{e});
+  relation["landuse"="residential"]({s},{w},{n},{e});
+);
+out bb;""", "residential")
+
+RES_CELL = 0.005  # ~550 m
+TIME_RE = re.compile(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})")
 
 
-def fetch_band(s, n, w=102.0, e=110.0, depth=0):
-    try:
-        return overpass(WAY_Q.format(s=s, w=w, n=n, e=e)).get("elements", [])
-    except Exception:
-        if depth >= 2:
-            raise
-        # chia đôi theo kinh độ rồi thử lại
-        mid = round((w + e) / 2, 2)
-        print(f"  chia nhỏ {s}-{n} / {w}-{e}", flush=True)
-        return fetch_band(s, n, w, mid, depth + 1) + fetch_band(s, n, mid, e, depth + 1)
+def speed_list(raw):
+    if not raw:
+        return None
+    out = [parse_speed(x) for x in raw.split("|")]
+    return out if any(out) else None
+
+
+def conditional(raw):
+    """'40 @ (05:00-07:00,16:00-20:00)' -> [[40,300,420],[40,960,1200]] (chỉ điều kiện giờ)."""
+    out = []
+    for part in (raw or "").split(";"):
+        if "@" not in part:
+            continue
+        sp, cond = part.split("@", 1)
+        v = parse_speed(sp.strip())
+        if not v:
+            continue
+        for m in TIME_RE.finditer(cond):
+            a = int(m.group(1)) * 60 + int(m.group(2))
+            b = int(m.group(3)) * 60 + int(m.group(4))
+            out.append([v, a, b])
+    return out or None
+
+
+def way_extras(tags):
+    x = {}
+    for key, name in (("minspeed", "mn"), ("maxspeed:motorcycle", "mc"), ("maxspeed:motorcar", "car")):
+        v = parse_speed(tags.get(key))
+        if v:
+            x[name] = v
+    for key, name in (("maxspeed:lanes", "ln"), ("minspeed:lanes", "mnl")):
+        v = speed_list(tags.get(key))
+        if v:
+            x[name] = v
+    cd = conditional(tags.get("maxspeed:conditional"))
+    if cd:
+        x["cd"] = cd
+    return x
+
+
+def build_residential():
+    print("Tải khu dân cư...", flush=True)
+    cells = set()
+    for s, n in bands(0.5):
+        for el in fetch_split(RES_Q, s, n):
+            b = el.get("bounds")
+            if not b:
+                continue
+            h, w = b["maxlat"] - b["minlat"], b["maxlon"] - b["minlon"]
+            if h > 0.05 or w > 0.05:
+                continue  # vùng quá lớn (cả xã/huyện) -> bỏ, tránh đánh dấu tràn lan
+            clat, clng = (b["minlat"] + b["maxlat"]) / 2, (b["minlon"] + b["maxlon"]) / 2
+            if not in_vn(clat, clng):
+                continue
+            y0, y1 = math.floor(b["minlat"] / RES_CELL), math.floor(b["maxlat"] / RES_CELL)
+            x0, x1 = math.floor(b["minlon"] / RES_CELL), math.floor(b["maxlon"] / RES_CELL)
+            cells.add((math.floor(clat / RES_CELL), math.floor(clng / RES_CELL)))
+            for y in range(y0, y1 + 1):
+                for x in range(x0, x1 + 1):
+                    cy, cx = (y + 0.5) * RES_CELL, (x + 0.5) * RES_CELL
+                    if b["minlat"] <= cy <= b["maxlat"] and b["minlon"] <= cx <= b["maxlon"]:
+                        cells.add((y, x))
+        time.sleep(2)
+    keys = sorted(y * 100000 + x for y, x in cells)
+    delta, prev = [], 0
+    for k in keys:
+        delta.append(k - prev)
+        prev = k
+    print(f"  {len(keys)} ô khu dân cư", flush=True)
+    return delta
 
 
 def build_rules():
-    seen, ways = set(), []
-    for s in range(8, 24):
-        print(f"Tải đoạn đường vĩ độ {s}-{s + 1}...", flush=True)
-        for el in fetch_band(s, s + 1):
+    seen, ways, extras = set(), [], {}
+    for s, n in bands(1):
+        print(f"Tải đoạn đường vĩ độ {s}-{n}...", flush=True)
+        for el in fetch_split(WAY_Q, s, n):
             if el.get("type") != "way" or el["id"] in seen:
                 continue
             geom = el.get("geometry") or []
@@ -196,22 +397,32 @@ def build_rules():
                 ila, ilo = round(lat * 1e5), round(lng * 1e5)
                 row += [ila - pla, ilo - plo]
                 pla, plo = ila, ilo
+            x = way_extras(tags)
+            if x:
+                extras[str(len(ways))] = x
             ways.append(row)
-        time.sleep(5)
-    print(f"  {len(ways)} đoạn, {sum(1 for w in ways if w[1])} cấm vượt", flush=True)
+        time.sleep(3)
+    print(f"  {len(ways)} đoạn, {sum(1 for w in ways if w[1])} cấm vượt, "
+          f"{len(extras)} đoạn có thêm thông tin làn/tối thiểu/theo giờ", flush=True)
     return {
         "source": "OpenStreetMap contributors (ODbL)",
         "fetched": TODAY,
         "fields": "maxspeed(0=khong ro), cam_vuot(0/1), lat0*1e5, lng0*1e5, dlat, dlng, ...",
         "w": ways,
+        # Thêm (bản app cũ bỏ qua): theo chỉ số đoạn trong "w".
+        # mn=tốc độ tối thiểu, ln/mnl=tối đa/tối thiểu theo làn, mc=xe máy, car=ô tô,
+        # cd=[[tốc_độ, phút_bắt_đầu, phút_kết_thúc], ...]
+        "x": extras,
+        # Ô khu dân cư 0.005 độ: khoá = y*100000+x, sắp xếp tăng, lưu hiệu số.
+        "r": build_residential(),
     }
 
 
 # ------------------------------------------------------------------ Ghi & manifest
-def payload(doc, key):
-    """Phần nội dung để so sánh (bỏ ngày tải)."""
-    return json.dumps(doc[key], ensure_ascii=False, separators=(",", ":"))
-
+def payload(doc, key=None):
+    """Nội dung để so sánh (bỏ ngày tải)."""
+    return json.dumps({k: v for k, v in doc.items() if k != "fetched"},
+                      ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 def old_doc(name):
     try:
