@@ -183,6 +183,28 @@ TUNNEL_Q = ("""[out:json][timeout:300];
 way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|unclassified|residential)$"]["tunnel"="yes"]({s},{w},{n},{e});
 out tags geom;""", "tunnels")
 
+SIGNAL_Q = ("""[out:json][timeout:300];
+node["highway"="traffic_signals"]({s},{w},{n},{e});
+out skel;""", "signals")
+
+
+def build_signals():
+    """Đèn tín hiệu giao thông: danh sách phẳng [lat0, lng0, dlat, dlng, ...]
+    theo đơn vị 1e-5 độ, sắp theo vĩ độ rồi cộng dồn để file nhỏ."""
+    print("Tải đèn tín hiệu giao thông...", flush=True)
+    pts = set()
+    for s, n in bands(4):
+        for el in fetch_split(SIGNAL_Q, s, n):
+            if "lat" in el and in_vn(el["lat"], el["lon"]):
+                pts.add((round(el["lat"] * 1e5), round(el["lon"] * 1e5)))
+    out, py, px = [], 0, 0
+    for y, x in sorted(pts):
+        out += [y - py, x - px]
+        py, px = y, x
+    print(f"  {len(pts)} đèn tín hiệu", flush=True)
+    return out
+
+
 REST_Q = ("""[out:json][timeout:300];
 nwr["highway"~"^(rest_area|services)$"]({s},{w},{n},{e});
 out tags center;""", "rest")
@@ -289,6 +311,8 @@ def build_hazards():
         # Loại mới để riêng: bản app cũ chỉ đọc "h" nên không bị lỗi.
         "fields2": "id,type(3=cua_ham,4=tram_dung_nghi),lat,lng,chieu_dai_ham_m,name",
         "h2": extra,
+        # Đèn tín hiệu: chỉ để hiển thị, [lat0,lng0,dlat,dlng,...] đơn vị 1e-5 độ.
+        "sig": build_signals(),
     }
 
 
