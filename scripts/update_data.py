@@ -66,8 +66,10 @@ def in_vn(lat, lng):
         return False  # Lào
     if 13.0 < lat < 17.0 and lng < 106.0 - (17.0 - lat) * 0.25:
         return False  # Lào / Thái
-    if 10.4 < lat < 11.6 and lng < 104.4:
-        return False  # Campuchia (trừ Phú Quốc)
+    if 10.95 < lat < 11.6 and lng < 105.8:
+        return False  # Campuchia (Phnom Penh, Takeo...), biên giới Tây Ninh ~105.8-106
+    if 10.4 < lat <= 10.95 and lng < 104.45 + (lat - 10.4) * 1.55:
+        return False  # Campuchia (Kampot...), biên giới An Giang/Kiên Giang
     if 11.6 <= lat < 13.0 and lng < 106.4 - (lat - 11.6) * 0.2:
         return False  # Campuchia
     if lat > 21.6 and lng > 106.0 and lat > 22.0 + (lng - 106.0) * 0.12:
@@ -146,6 +148,12 @@ def bands(step):
 def fetch_split(query, s, n, w=102.0, e=110.0, depth=0):
     """Tải một dải; nếu máy chủ quá tải thì chia đôi theo kinh độ."""
     key = f"{query[1]}_{s}_{n}_{w}_{e}"
+    mid = round((w + e) / 2, 3)
+    if CACHE and not os.path.exists(os.path.join(CACHE, key + ".json")) and os.path.exists(
+            os.path.join(CACHE, f"{query[1]}_{s}_{n}_{w}_{mid}.json")):
+        # Lần trước dải này đã phải chia nhỏ: dùng luôn các phần đã lưu.
+        return (fetch_split(query, s, n, w, mid, depth + 1)
+                + fetch_split(query, s, n, mid, e, depth + 1))
     try:
         return cached(key, lambda: overpass(query[0].format(s=s, w=w, n=n, e=e))).get("elements", [])
     except Exception:
@@ -214,7 +222,9 @@ def build_tunnels():
         if length < 50 or not in_vn(g[0]["lat"], g[0]["lon"]):
             continue
         oneway = t.get("oneway") in ("yes", "1", "-1") or t.get("highway", "").startswith("motorway")
-        name = t.get("tunnel:name") or t.get("name")
+        name = t.get("tunnel:name")
+        if not name and "hầm" in (t.get("name") or "").lower():
+            name = t.get("name")  # tên đường chỉ dùng khi chính nó là tên hầm
         cand = []
         if t.get("oneway") == "-1":
             cand.append(("a", g[-1]))
@@ -298,6 +308,13 @@ RES_Q = ("""[out:json][timeout:300];
 out bb;""", "residential")
 
 RES_CELL = 0.005  # ~550 m
+
+# Trung tâm phường/thị trấn: nhiều khu phố đông dân không vẽ vùng landuse=residential,
+# nên đánh dấu thêm một vòng tròn quanh điểm địa danh (bán kính theo cấp).
+PLACE_Q = ("""[out:json][timeout:300];
+node["place"~"^(city|town|suburb|quarter|neighbourhood)$"]({s},{w},{n},{e});
+out body;""", "places")
+PLACE_RADIUS_M = {"city": 2500, "town": 1500, "suburb": 900, "quarter": 600, "neighbourhood": 350}
 TIME_RE = re.compile(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})")
 
 
@@ -350,7 +367,7 @@ def build_residential():
             if not b:
                 continue
             h, w = b["maxlat"] - b["minlat"], b["maxlon"] - b["minlon"]
-            if h > 0.05 or w > 0.05:
+            if h > 0.08 or w > 0.08:
                 continue  # vùng quá lớn (cả xã/huyện) -> bỏ, tránh đánh dấu tràn lan
             clat, clng = (b["minlat"] + b["maxlat"]) / 2, (b["minlon"] + b["maxlon"]) / 2
             if not in_vn(clat, clng):
@@ -364,6 +381,18 @@ def build_residential():
                     if b["minlat"] <= cy <= b["maxlat"] and b["minlon"] <= cx <= b["maxlon"]:
                         cells.add((y, x))
         time.sleep(2)
+    for s, n in bands(4):
+        for el in fetch_split(PLACE_Q, s, n):
+            r = PLACE_RADIUS_M.get(el.get("tags", {}).get("place"))
+            if not r or not in_vn(el["lat"], el["lon"]):
+                continue
+            dy = r / 110540
+            dx = r / (111320 * math.cos(math.radians(el["lat"])))
+            for y in range(math.floor((el["lat"] - dy) / RES_CELL), math.floor((el["lat"] + dy) / RES_CELL) + 1):
+                for x in range(math.floor((el["lon"] - dx) / RES_CELL), math.floor((el["lon"] + dx) / RES_CELL) + 1):
+                    cy, cx = (y + 0.5) * RES_CELL, (x + 0.5) * RES_CELL
+                    if dist_m(el["lat"], el["lon"], cy, cx) <= r:
+                        cells.add((y, x))
     keys = sorted(y * 100000 + x for y, x in cells)
     delta, prev = [], 0
     for k in keys:

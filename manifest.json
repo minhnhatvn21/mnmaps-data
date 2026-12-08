@@ -4,13 +4,13 @@
   "files": {
     "osm_road_hazards.json": {
       "url": "https://raw.githubusercontent.com/minhnhatvn21/mnmaps-data/main/data/osm_road_hazards.json",
-      "sha256": "79d30bd2aca7342323ce2a09c737271a6eaace87c0e1857010302787cf6e76a6",
-      "size": 543983
+      "sha256": "9598ce739d5d93459b00aa4aab9a4538edabb63d72829213d2dfbdf7f134b907",
+      "size": 524401
     },
     "osm_road_rules.json": {
       "url": "https://raw.githubusercontent.com/minhnhatvn21/mnmaps-data/main/data/osm_road_rules.json",
-      "sha256": "ef36b903806be4534924ca8a1597f068c04f307c011e45c59156256c9bff6015",
-      "size": 2622193
+      "sha256": "d7ce0b161388dac89c0b3d29572a72d2ba46a934a6fdd9b2a7c204f7fb71fcf8",
+      "size": 2740128
     }
   }
 }
