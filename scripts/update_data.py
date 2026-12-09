@@ -519,10 +519,11 @@ def main():
 
 
 def write_manifest(version=None):
-    prev = 0
+    prev, old = 0, {}
     if os.path.exists(MANIFEST):
         with open(MANIFEST, encoding="utf-8") as f:
-            prev = int(json.load(f).get("version", 0))
+            old = json.load(f)
+            prev = int(old.get("version", 0))
     files = {}
     for name in FILES:
         with open(os.path.join(DATA, name), "rb") as f:
@@ -530,6 +531,8 @@ def write_manifest(version=None):
         files[name] = {"url": f"{BASE_URL}/{name}",
                        "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
     m = {"version": version or prev + 1, "date": TODAY, "files": files}
+    if "models" in old:  # mô hình AI do training/publish_model.py quản lý, giữ nguyên
+        m["models"] = old["models"]
     with open(MANIFEST, "w", encoding="utf-8") as f:
         json.dump(m, f, ensure_ascii=False, indent=2)
         f.write("\n")

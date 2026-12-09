@@ -18,3 +18,9 @@ Dữ liệu © [OpenStreetMap contributors](https://www.openstreetmap.org/copyri
 cấp phép theo [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
 Muốn bổ sung camera hay biển báo còn thiếu, hãy sửa trực tiếp trên openstreetmap.org;
 bản cập nhật tuần sau sẽ tự đưa vào app.
+
+## Mô hình AI cho camera hành trình
+
+- `models/vn_signs.tflite`: nhận diện 23 loại biển báo Việt Nam. App tự tải bản mới khi `models.vn_signs.tflite.version` trong manifest tăng.
+- Cách huấn luyện lại và phát hành: xem [training/README.md](training/README.md).
+- Mô hình huấn luyện trên bộ ảnh Vietnamese Traffic Sign Detection của T. P. Huân và P. P. C. Lĩnh (CC BY 4.0).

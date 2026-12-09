@@ -12,5 +12,13 @@
       "sha256": "b7e416d2621ab2306fa4eff120feb63b9fb8ffa5c02230ccd9eac771804c6541",
       "size": 2742311
     }
+  },
+  "models": {
+    "vn_signs.tflite": {
+      "version": 1,
+      "url": "https://raw.githubusercontent.com/minhnhatvn21/mnmaps-data/main/models/vn_signs.tflite",
+      "sha256": "064bc8fad4e6956338e4411b9b3647c485883e7ef3d4f09f8b0b058845a84fd9",
+      "size": 12995504
+    }
   }
 }
